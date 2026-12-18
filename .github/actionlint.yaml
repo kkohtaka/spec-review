@@ -1,0 +1,8 @@
+paths:
+  .github/workflows/review.yaml:
+    ignore:
+      # job.workflow_repository and job.workflow_sha are documented properties of the job context
+      # (https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context) that actionlint
+      # 1.7.12 does not know yet (https://github.com/rhysd/actionlint/issues/705). Remove this once a release of
+      # actionlint knows them.
+      - 'property "workflow_(repository|sha)" is not defined in object type'
