@@ -24,6 +24,13 @@ Check this repository out at a pinned commit, in a job that runs nothing from th
 ```
 
 Pin a full commit SHA, not a branch or a tag: the binary runs with a token that can write to the pull request.
+Pin the commit of a release, and name the release in a comment next to it.
+
+## Releases
+
+Changes are released with semantic version tags (`vX.Y.Z`) when a coherent set of them has landed on main. Each tag
+has a GitHub release that says what changed. A change of the commands or of what they write to a pull request is a
+minor version while the version is below 1.0.0; a fix is a patch version.
 
 ## License
 
