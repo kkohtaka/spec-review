@@ -298,7 +298,9 @@ func TestStateAndApply(t *testing.T) {
 	}, f.statuses[0])
 }
 
-func TestApplyFailsWhileSomethingWaitsForTheAuthor(t *testing.T) {
+// The status fails while something waits for the author, and only the status: the job that runs apply succeeds, so
+// that nothing else stays red once the finding is settled.
+func TestApplySucceedsWhileSomethingWaitsForTheAuthor(t *testing.T) {
 	f := newFakeGitHub(t)
 	statePath := writeJSON(t, State{Head: headSHA})
 	result := &Result{Evidence: evidenceHasGaps, Headline: "x",
@@ -306,7 +308,8 @@ func TestApplyFailsWhileSomethingWaitsForTheAuthor(t *testing.T) {
 
 	code, out := runTool(t, "apply", "-repo", "o/r", "-pr", "7", "-state", statePath, "-result", writeJSON(t, result))
 
-	assert.Equal(t, 1, code, out)
+	assert.Equal(t, 0, code, "apply wrote the result: %s", out)
+	assert.Contains(t, out, "failure: Waiting for the author: 1")
 	require.Len(t, f.writes, 2, "neither the line nor the file took the comment")
 	assert.Equal(t, "create summary", f.writes[0])
 	assert.Contains(t, f.writes[1], "### Findings that could not be posted on a line")
@@ -323,7 +326,7 @@ func TestApplyWithoutAResult(t *testing.T) {
 
 	code, out := runTool(t, "apply", "-repo", "o/r", "-pr", "7", "-state", statePath, "-result", empty)
 
-	assert.Equal(t, 1, code, out)
+	assert.Equal(t, 0, code, out)
 	require.Len(t, f.statuses, 1)
 	assert.Equal(t, statusFailure, f.statuses[0]["state"])
 	assert.Equal(t, "The review produced no result", f.statuses[0]["description"])
@@ -351,7 +354,7 @@ func TestApplyOfAnInvalidResult(t *testing.T) {
 
 	code, out := runTool(t, "apply", "-repo", "o/r", "-pr", "7", "-state", statePath, "-result", path)
 
-	assert.Equal(t, 1, code, out)
+	assert.Equal(t, 0, code, out)
 	require.Len(t, f.statuses, 1)
 	assert.Equal(t, "The result of the review is not valid", f.statuses[0]["description"])
 }
@@ -405,7 +408,7 @@ func TestApplyReopensWhatTheAuthorResolved(t *testing.T) {
 
 	code, out := runTool(t, "apply", "-repo", "o/r", "-pr", "7", "-state", statePath, "-result", writeJSON(t, result))
 
-	assert.Equal(t, 1, code, out)
+	assert.Equal(t, 0, code, out)
 	require.GreaterOrEqual(t, len(f.writes), 2)
 	assert.Equal(t, "reopen a", f.writes[0])
 	assert.True(t, strings.HasPrefix(f.writes[1], "reply 1: Only the review"), f.writes[1])
