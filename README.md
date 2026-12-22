@@ -98,6 +98,10 @@ needs nothing else to pin the tool, and a pull request of the caller cannot chan
   restores the instructions from the base branch, reads the open threads, counts the round, waits for the checks,
   and runs the agent, which returns a structured result. `write` builds the tool again and writes the threads, the
   summary comment and the status from the state and the result that `review` handed over as an artifact.
+- **Which mark says what.** "Review result" is the one place that says whether something waits for the author: require
+  it in a ruleset. `write` succeeds whenever it has written the result, whatever the verdict, and fails only when it
+  could not, such as when it could not read the pull request or GitHub refused a call; then "Review result" is an
+  error.
 - **Not reviewed.** Without the token, "Review result" fails. A pull request that changes the calling workflow is
   marked as not reviewed (success) by the review it changes.
 - **Names.** "Review result" is a commit status, so its name does not depend on the job names. The jobs show as checks

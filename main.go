@@ -32,8 +32,9 @@ SOFTWARE.
 // "pending" marks the commit status "Review result" as pending. "state" writes the open threads that the review
 // started, and the commit it reviewed last, for the agent to read. "apply" takes the agent's structured result,
 // replies to and resolves threads, posts new findings, rewrites the summary, and sets the commit status. It exits
-// with 1 when the status is a failure, and with 2 when it could not do its work, after setting the status to an error
-// when it can. Only the owner of the repository settles a thread: a thread that someone else resolved is reopened.
+// with 0 once it has written the result, whatever the status says: the status is the one place that says whether
+// something waits for the author, and a failed job would say it again and outlive it. It exits with 2 when it could
+// not do its work, after setting the status to an error when it can. Only the owner of the repository settles a thread: a thread that someone else resolved is reopened.
 //
 // It reads the token from GH_TOKEN, and the reviewer's login from REVIEWER_LOGIN, by default github-actions[bot], the
 // user of the job's token.
@@ -62,14 +63,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	var err error
-	code := 0
 	switch args[0] {
 	case "pending":
 		err = runPending(args[1:], stderr)
 	case "state":
 		err = runState(args[1:], stdout, stderr)
 	case "apply":
-		code, err = runApply(args[1:], stdout, stderr)
+		err = runApply(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintln(stderr, usage)
 		return 2
@@ -78,7 +78,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "review:", err)
 		return 2
 	}
-	return code
+	return 0
 }
 
 type flags struct {
@@ -243,27 +243,27 @@ func postFindings(c *client, owner, name string, number int, head string, findin
 	return posted, unplaced, nil
 }
 
-func runApply(args []string, stdout, stderr io.Writer) (int, error) {
+func runApply(args []string, stdout, stderr io.Writer) error {
 	f, owner, name, err := parseFlags("apply", args, stderr, "repo", "pr", "state")
 	if err != nil {
-		return 0, err
+		return err
 	}
 	switch f.skip {
 	case "", skipChangesReview, skipNoToken, skipNoResult:
 	default:
-		return 0, fmt.Errorf("apply: unknown reason %q to skip", f.skip)
+		return fmt.Errorf("apply: unknown reason %q to skip", f.skip)
 	}
 
 	head := f.head
 	// fail sets the status to an error, so that it does not stay pending, when the head commit and the token are
 	// known. Writing the status may fail for the same reason as the rest, which the returned error says.
-	fail := func(err error) (int, error) {
+	fail := func(err error) error {
 		if head != "" {
 			if c, cerr := newClient(); cerr == nil {
 				_ = c.setStatus(owner, name, head, statusError, "The review could not write its result", "")
 			}
 		}
-		return 0, err
+		return err
 	}
 
 	data, err := os.ReadFile(filepath.Clean(f.state))
@@ -285,7 +285,7 @@ func runApply(args []string, stdout, stderr io.Writer) (int, error) {
 	}
 	c, err := newClient()
 	if err != nil {
-		return 0, err
+		return err
 	}
 
 	o, url, err := applyResult(c, owner, name, f.pr, f.skip, raw, s)
@@ -293,10 +293,7 @@ func runApply(args []string, stdout, stderr io.Writer) (int, error) {
 		return fail(err)
 	}
 	fmt.Fprintf(stdout, "%s: %s\n%s\n", o.State, o.Description, url)
-	if o.State != statusSuccess {
-		return 1, nil
-	}
-	return 0, nil
+	return nil
 }
 
 // applyResult writes the result of the review to the pull request, and returns the status it set and the address of
