@@ -533,7 +533,7 @@ func shortSHA(sha string) string {
 
 // summary is the one comment of the review on the pull request. It names the commit that it judged, when the result
 // is valid, and otherwise the last commit with a valid review, which the next run reviews from.
-func summary(s State, r *Result, o Outcome, open []OpenItem, invalid string, unplaced []Finding) string {
+func summary(s State, r *Result, o Outcome, open []OpenItem, invalid string, unplaced []Finding, retry *Retry) string {
 	var b strings.Builder
 	if r != nil && invalid == "" {
 		fmt.Fprintf(&b, "%s\n%s\n\n## Review against the specification\n\nReviewed commit: `%s`.\n\n",
@@ -554,6 +554,17 @@ func summary(s State, r *Result, o Outcome, open []OpenItem, invalid string, unp
 		verdict += " " + strings.TrimSpace(r.Headline)
 	}
 	b.WriteString(verdict + "\n")
+	switch {
+	case retry == nil:
+	case !retry.Answered:
+		b.WriteString("\nThe reviewer was asked once to correct this result, and returned nothing.\n")
+	case invalid != "":
+		fmt.Fprintf(&b, "\nThe reviewer was asked once to correct its first result, which was not valid: %s. "+
+			"This is the corrected result, and it is not valid either.\n", retry.Error)
+	default:
+		fmt.Fprintf(&b, "\nThe first result of the reviewer was not valid: %s. The reviewer was asked once to "+
+			"correct it, and this is the corrected result.\n", retry.Error)
+	}
 
 	switch {
 	case r == nil:
@@ -563,10 +574,10 @@ func summary(s State, r *Result, o Outcome, open []OpenItem, invalid string, unp
 		return b.String()
 	case invalid != "":
 		fmt.Fprintf(&b, "\nNothing was posted or resolved, and open threads were left as they are: %s\n", invalid)
-		if len(r.Findings) > 0 {
+		if findings := notValidated(r, retry); len(findings) > 0 {
 			b.WriteString("\n### Findings of the result, not validated\n\n" +
 				"They were not posted, and the next run judges them again.\n\n")
-			for _, f := range r.Findings {
+			for _, f := range findings {
 				fmt.Fprintf(&b, "- %s (for the %s): %s\n", location(cell(f.Path), f.Line), cell(f.WaitingFor),
 					cell(stripMarkers(f.Body)))
 			}
