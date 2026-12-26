@@ -96,15 +96,25 @@ needs nothing else to pin the tool, and a pull request of the caller cannot chan
   review, so that the status can be required.
 - **Jobs.** `start` sets "Review result" to pending. `review` builds the tool, decides whether the review can run,
   restores the instructions from the base branch, reads the open threads, counts the round, waits for the checks,
-  and runs the agent, which returns a structured result. `write` builds the tool again and writes the threads, the
-  summary comment and the status from the state and the result that `review` handed over as an artifact.
+  runs the agent, which returns a structured result, and checks the result with `review validate`. `write` builds the
+  tool again and writes the threads, the summary comment and the status from the state and the result that `review`
+  handed over as an artifact.
 - **Which mark says what.** "Review result" is the one place that says whether something waits for the author: require
   it in a ruleset. `write` succeeds whenever it has written the result, whatever the verdict, and fails only when it
   could not, such as when it could not read the pull request or GitHub refused a call; then "Review result" is an
   error.
-- **A result that is not valid.** When the agent returns no result, or one that `review` rejects (such as a
-  requirement that is not verified and names no finding), nothing is posted or resolved, "Review result" fails, and
-  the summary says why and lists the findings of the result as not validated. The summary keeps the last commit with
+- **One correction.** When the agent returns a result that `review` rejects (such as a requirement that is not
+  verified and names no finding), the `review` job asks the agent once, never more, to correct it: with the error and
+  its first result, not to review again. `write` uses the corrected result in full when it is valid and keeps what
+  the first result said: every requirement, verified at least as strictly; every finding, as it was or waiting for
+  the author instead of the owner; every decision about an open thread, or a stricter one; and evidence at least as
+  bad. Getting through by giving in, such as turning "weak" into "yes" or leaving out a finding, does not count. The
+  summary says that the agent was asked to correct its result, and why. There is no retry when the agent returned no
+  result, failed or timed out, or when the review did not run. A retry costs one more run of the agent, of at most
+  30 turns and 15 minutes; when it fails or takes longer, the first result stands.
+- **A result that is not valid.** When the agent returns no result, or one that `review` rejects also after the
+  correction, nothing is posted or resolved, "Review result" fails, and the summary says why and lists the findings
+  of both results as not validated. The summary keeps the last commit with
   a valid review, so the next run, a rerun of the same commit included, reviews everything since that commit, or the
   whole pull request when there is none.
 - **Not reviewed.** Without the token, "Review result" fails. A pull request that changes the calling workflow is

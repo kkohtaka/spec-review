@@ -25,9 +25,10 @@ SOFTWARE.
 // Command review applies the result of the review of a pull request, as ADR 0005 describes. The workflow
 // .github/workflows/claude-review.yaml runs it from the base branch, around the agent that reviews:
 //
-//	review pending -repo OWNER/NAME -head SHA
-//	review state   -repo OWNER/NAME -pr N -head SHA -out FILE
-//	review apply   -repo OWNER/NAME -pr N -state FILE [-head SHA] [-result FILE] [-skip REASON]
+//	review pending  -repo OWNER/NAME -head SHA
+//	review state    -repo OWNER/NAME -pr N -head SHA -out FILE
+//	review apply    -repo OWNER/NAME -pr N -state FILE [-head SHA] [-result FILE] [-first FILE] [-skip REASON]
+//	review validate -state FILE -result FILE
 //
 // "pending" marks the commit status "Review result" as pending. "state" writes the open threads that the review
 // started, and the last commit that has a valid review, for the agent to read. "apply" takes the agent's structured
@@ -38,6 +39,13 @@ SOFTWARE.
 // with 0 once it has written the result, whatever the status says: the status is the one place that says whether
 // something waits for the author, and a failed job would say it again and outlive it. It exits with 2 when it could
 // not do its work, after setting the status to an error when it can. Only the owner of the repository settles a thread: a thread that someone else resolved is reopened.
+//
+// "validate" checks a result as "apply" would, in the job that runs the agent, and calls nothing: it exits with 0 when
+// the result is valid, with 1 and the reason when it is not, and with 2 when there is no result or it cannot read the
+// files. The job then asks the reviewer once to correct a result that is not valid, and hands both results to "apply":
+// the first with -first, the corrected one, or none, with -result. "apply" uses the corrected result only when it is
+// valid and keeps everything that the first result said, at least as strictly (see checkCorrection), and the summary
+// says that the reviewer was asked to correct its result, and why. Otherwise it treats the result as not valid.
 //
 // It reads the token from GH_TOKEN, and the reviewer's login from REVIEWER_LOGIN, by default github-actions[bot], the
 // user of the job's token.
@@ -58,7 +66,7 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-const usage = "usage: review pending|state|apply [flags]"
+const usage = "usage: review pending|state|apply|validate [flags]"
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -73,6 +81,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = runState(args[1:], stdout, stderr)
 	case "apply":
 		err = runApply(args[1:], stdout, stderr)
+	case "validate":
+		return runValidate(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintln(stderr, usage)
 		return 2
@@ -92,6 +102,7 @@ type flags struct {
 	out    string
 	state  string
 	result string
+	first  string
 	skip   string
 }
 
@@ -104,6 +115,8 @@ func parseFlags(name string, args []string, stderr io.Writer, required ...string
 	f.set.StringVar(&f.out, "out", "", "where to write the state")
 	f.set.StringVar(&f.state, "state", "", "the state that 'state' wrote")
 	f.set.StringVar(&f.result, "result", "", "the structured result of the reviewer")
+	f.set.StringVar(&f.first, "first", "", "the first result of the reviewer, when it was not valid and the reviewer "+
+		"was asked once to correct it; -result is then the corrected result, or empty")
 	f.set.StringVar(&f.skip, "skip", "", "why the reviewer did not run: "+
 		strings.Join([]string{skipChangesReview, skipNoToken, skipNoResult}, ", "))
 	if err := f.set.Parse(args); err != nil {
@@ -280,9 +293,14 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 	if head == "" {
 		head = s.Head
 	}
-	var raw []byte
+	var raw, first []byte
 	if f.skip == "" && f.result != "" {
 		if raw, err = os.ReadFile(filepath.Clean(f.result)); err != nil {
+			return fail(err)
+		}
+	}
+	if f.skip == "" && f.first != "" {
+		if first, err = os.ReadFile(filepath.Clean(f.first)); err != nil {
 			return fail(err)
 		}
 	}
@@ -291,32 +309,47 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	o, url, err := applyResult(c, owner, name, f.pr, f.skip, raw, s)
+	o, retry, url, err := applyResult(c, owner, name, f.pr, f.skip, raw, first, s)
 	if err != nil {
 		return fail(err)
+	}
+	if retry != nil {
+		fmt.Fprintf(stdout, "the reviewer was asked to correct its result once: %s\n", retry.Error)
 	}
 	fmt.Fprintf(stdout, "%s: %s\n%s\n", o.State, o.Description, url)
 	return nil
 }
 
-// applyResult writes the result of the review to the pull request, and returns the status it set and the address of
-// the summary.
-func applyResult(c *client, owner, name string, number int, skip string, raw []byte, s State) (Outcome, string, error) {
+// applyResult writes the result of the review to the pull request, and returns the status it set, what it knows
+// about a retry, and the address of the summary. first is the first result of the reviewer when it was asked once to
+// correct it, and raw is then the corrected result, or empty.
+func applyResult(c *client, owner, name string, number int, skip string, raw, first []byte, s State) (
+	Outcome, *Retry, string, error,
+) {
 	var r *Result
 	var p Plan
+	var retry *Retry
 	if skip == "" {
+		if len(first) > 0 {
+			raw, retry = resolveRetry(s, first, raw)
+		}
 		r, p, skip = parseResult(raw, s)
+		if retry != nil && retry.Answered && retry.First != nil && p.Invalid == "" {
+			if weakened := checkCorrection(s, retry.First, r); weakened != "" {
+				p = Plan{Invalid: weakened, Open: allOpen(s)}
+			}
+		}
 	}
 	if skip != "" {
-		r, p = nil, Plan{}
+		r, p, retry = nil, Plan{}, nil
 	}
 
 	if err := settleThreads(c, owner, name, number, s, p); err != nil {
-		return Outcome{}, "", err
+		return Outcome{}, nil, "", err
 	}
 	posted, unplaced, err := postFindings(c, owner, name, number, s.Head, p.Findings)
 	if err != nil {
-		return Outcome{}, "", err
+		return Outcome{}, nil, "", err
 	}
 	open := append(append([]OpenItem(nil), p.Open...), posted...)
 	counted := append([]OpenItem(nil), open...)
@@ -325,15 +358,16 @@ func applyResult(c *client, owner, name string, number int, skip string, raw []b
 	}
 
 	o := outcome(r, counted, p.Invalid, skip)
-	url, err := c.upsertSummary(owner, name, number, s.SummaryCommentID, summary(s, r, o, open, p.Invalid, unplaced))
+	url, err := c.upsertSummary(owner, name, number, s.SummaryCommentID,
+		summary(s, r, o, open, p.Invalid, unplaced, retry))
 	if err != nil {
-		return Outcome{}, "", err
+		return Outcome{}, nil, "", err
 	}
 	if err := c.setStatus(owner, name, s.Head, o.State, o.Description, url); err != nil {
-		return Outcome{}, "", err
+		return Outcome{}, nil, "", err
 	}
 	if p.Invalid != "" {
 		o.Description += ": " + p.Invalid
 	}
-	return o, url, nil
+	return o, retry, url, nil
 }
