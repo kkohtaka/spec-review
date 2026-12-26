@@ -1,0 +1,166 @@
+{
+  "evidence": "has_gaps",
+  "headline": "Most claimed requirements are tied to real envtests, but NP-121, NP-122, NP-133 and NP-071 are only partly verified, and NP-010 is not clearly shown.",
+  "requirements": [
+    {
+      "requirement": "NP-010",
+      "tests": "boot_test.go:69",
+      "verified": "weak",
+      "note": "The test asserts the containerDisk string that the fake harness reports. I did not check that the harness or the controller keeps the digest. otherImage is a digest-only reference, so the digest is probably kept. This is a low-confidence gap.",
+      "finding": "new:5"
+    },
+    {
+      "requirement": "NP-011",
+      "tests": "boot_test.go:80",
+      "verified": "yes",
+      "note": "",
+      "finding": ""
+    },
+    {
+      "requirement": "NP-013",
+      "tests": "boot_test.go:98",
+      "verified": "yes",
+      "note": "",
+      "finding": ""
+    },
+    {
+      "requirement": "NP-070",
+      "tests": "control_plane_test.go:59,72,87",
+      "verified": "yes",
+      "note": "Covers no creation and no removal while unavailable, no writes into the workload cluster, and continuing afterwards.",
+      "finding": ""
+    },
+    {
+      "requirement": "NP-071",
+      "tests": "control_plane_test.go:115",
+      "verified": "weak",
+      "note": "It covers only a missing ControlPlane and an unavailable one. 'Virtual machines do not answer' is not tested. It also does not show that Etcd or ControlPlane objects are unaffected.",
+      "finding": "new:4"
+    },
+    {
+      "requirement": "NP-072",
+      "tests": "control_plane_test.go:134",
+      "verified": "yes",
+      "note": "",
+      "finding": ""
+    },
+    {
+      "requirement": "NP-088",
+      "tests": "size_test.go:54",
+      "verified": "yes",
+      "note": "",
+      "finding": ""
+    },
+    {
+      "requirement": "NP-090",
+      "tests": "size_test.go:102,118",
+      "verified": "yes",
+      "note": "",
+      "finding": ""
+    },
+    {
+      "requirement": "NP-120",
+      "tests": "status_test.go:90",
+      "verified": "yes",
+      "note": "",
+      "finding": ""
+    },
+    {
+      "requirement": "NP-121",
+      "tests": "status_test.go:90,155",
+      "verified": "weak",
+      "note": "The comment at status_test.go:155 says that NodeNotReady comes before ScalingDown. The test never asserts it. It also does not check the 'up to ten' limit on the message.",
+      "finding": "new:1"
+    },
+    {
+      "requirement": "NP-122",
+      "tests": "status_test.go:199",
+      "verified": "weak",
+      "note": "It shows that lastTransitionTime stays the same when the status does not change. It never shows that it changes when the status changes.",
+      "finding": "new:2"
+    },
+    {
+      "requirement": "NP-123",
+      "tests": "status_test.go:90",
+      "verified": "yes",
+      "note": "",
+      "finding": ""
+    },
+    {
+      "requirement": "NP-124",
+      "tests": "status_test.go:244",
+      "verified": "yes",
+      "note": "",
+      "finding": ""
+    },
+    {
+      "requirement": "NP-130",
+      "tests": "name_conflicts_test.go:238,270,290",
+      "verified": "yes",
+      "note": "",
+      "finding": ""
+    },
+    {
+      "requirement": "NP-131",
+      "tests": "name_conflicts_test.go:238,290",
+      "verified": "yes",
+      "note": "",
+      "finding": ""
+    },
+    {
+      "requirement": "NP-132",
+      "tests": "name_conflicts_test.go:238,290",
+      "verified": "yes",
+      "note": "",
+      "finding": ""
+    },
+    {
+      "requirement": "NP-133",
+      "tests": "name_conflicts_test.go:238,290,321",
+      "verified": "weak",
+      "note": "The event is shown only once per conflict. 'Whenever it comes to name another object' is not tested.",
+      "finding": "new:3"
+    },
+    {
+      "requirement": "NP-134",
+      "tests": "name_conflicts_test.go:270",
+      "verified": "weak",
+      "note": "It covers only the removal of a node. A foreign pool key pair secret is not tested. The deletion of a NodePool is deferred to #528, and the description says so.",
+      "finding": ""
+    }
+  ],
+  "threads": [],
+  "findings": [
+    {
+      "path": "test/envtest/nodepools/status_test.go",
+      "line": 155,
+      "body": "NP-121 is claimed on a test whose comment says 'A node that is not ready comes before fewer nodes than desired, and before a node that is being removed'. The test checks NodeNotReady against ScalingUp only. It never checks NodeNotReady against ScalingDown. It also does not check the 'up to ten nodes' limit of the message. Add the ScalingDown precedence check (hold a VMI as in the NP-120 test while a node is not ready), or narrow the claim.",
+      "waitingFor": "author"
+    },
+    {
+      "path": "test/envtest/nodepools/status_test.go",
+      "line": 199,
+      "body": "NP-122 says lastTransitionTime 'changes only when the status changes'. The test checks only that it stays the same while Ready remains False, with the reason changing. Nothing shows that it changes on a status transition, so a controller that never updates it would pass. Assert that the time changes when Ready goes from False to True, and that it changes for NameConflict.",
+      "waitingFor": "author"
+    },
+    {
+      "path": "test/envtest/nodepools/name_conflicts_test.go",
+      "line": 238,
+      "body": "NP-133 says that an event is recorded 'whenever [the condition] comes to name another object'. Each spec has a single conflicting object, so a controller that records the event only on the False to True transition would pass. Add a spec in which the named object changes, for example two foreign objects in turn, and expect a second event.",
+      "waitingFor": "author"
+    },
+    {
+      "path": "test/envtest/nodepools/control_plane_test.go",
+      "line": 115,
+      "body": "NP-071 also covers node pools 'whose virtual machines do not answer'. The test covers only missing and unavailable control planes. Verify the other case, or leave NP-071 out of the claims until #525 provides the join, and say so in the description. The test also does not check that Etcd and ControlPlane objects are unaffected.",
+      "waitingFor": "author"
+    },
+    {
+      "path": "test/envtest/nodepools/boot_test.go",
+      "line": 69,
+      "body": "I am not sure about this one. NP-010 requires that the image is 'pulled by its digest'. The assertion compares a string from the fake harness. Confirm that the controller passes the reference through unchanged, for example with a reference that has a tag and a digest, and not only with the digest-only reference.",
+      "waitingFor": "author"
+    }
+  ],
+  "human": "Spec: `docs/specs/nodepool/spec.md` (approved) is implemented in part, as step 3 of the plan. The description is mostly honest and states what later steps (#525 to #528) still need to do.\n\nAPI changes:\n- The PR adds three internal kinds, `WorkerNodeDeployment`, `WorkerNodeSet` and `WorkerNode`, with generated CRDs.\n- The CRDs are not in `config/crd/kustomization.yaml`, so they are not installed.\n- `NodePool` gains reason constants in Go only. The schema does not change.\n\nPermissions and guardrails:\n- There are no `config/rbac` changes. The description says they come in step 6. The new controllers are not started by `main.go`, so nothing runs yet.\n- I saw no changes to `.github/`, `.golangci.yml`, `Makefile`, `hack/` or `CLAUDE.md`. I only inspected the diffstat. It lists no such files.\n- The test harness gains `Writes.FailNamed`, which is test code.\n\nChecks: `.review/checks.json` is empty, so the repository waits for no other checks. The description says that `change-check` fails until the owner labels the PR `skip-changelog`. Owner action: label it `skip-changelog` if you agree that nothing changes for users.\n\nNot judged:\n- I did not run the tests.\n- I did not read the ported controller code in depth: `workernodedeployment`, `workernodeset` and most of `nodepool`. Only the `workernode` ownership checks were spot-checked.\n- The description's claim that `make ci-local` passed is unverified.\n- The watch filter on ControlPlane objects in the `NodePool` controller is an observable behavior that no requirement asks for. It is described as a timing workaround."
+}
