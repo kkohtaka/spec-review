@@ -485,3 +485,84 @@ func TestSummaryListsFindingsThatCouldNotBePosted(t *testing.T) {
 	s := summary(stateWith(), r, o, nil, "", unplaced)
 	assert.Contains(t, s, "### Findings that could not be posted on a line\n\n- gone.go:4 (for the author): Lost finding.")
 }
+
+// A summary that judged nothing, because the result was not valid or there was none, keeps the last commit with a
+// valid review, so that the next run reviews everything since that commit, and never names its own head as
+// reviewed.
+func TestSummaryWithoutAValidReviewKeepsTheLastReviewedCommit(t *testing.T) {
+	r := validResult()
+	r.Evidence = "fine"
+	cases := map[string]struct {
+		r       *Result
+		invalid string
+		skip    string
+	}{
+		"invalid":        {r: r, invalid: "evidence is fine"},
+		"no result":      {skip: skipNoResult},
+		"no token":       {skip: skipNoToken},
+		"changes review": {skip: skipChangesReview},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := stateWith()
+			s.LastReviewed = "feedface"
+			text := summary(s, c.r, outcome(c.r, nil, c.invalid, c.skip), nil, c.invalid, nil)
+			assert.Contains(t, text, "<!-- review:reviewed=feedface -->")
+			assert.NotContains(t, text, headSHA)
+
+			s.LastReviewed = ""
+			text = summary(s, c.r, outcome(c.r, nil, c.invalid, c.skip), nil, c.invalid, nil)
+			assert.Contains(t, text, "<!-- review:reviewed= -->")
+			assert.NotContains(t, text, headSHA)
+
+			next := buildState("cafe", reviewer, owner, nil, &issueComment{ID: 1, Author: reviewer, Body: text})
+			assert.Empty(t, next.LastReviewed, "without a valid review, the next run reviews the whole pull request")
+		})
+	}
+}
+
+func TestSummaryOfAValidReviewNamesTheHeadAsReviewed(t *testing.T) {
+	r := validResult()
+	s := stateWith()
+	s.LastReviewed = "feedface"
+	text := summary(s, r, outcome(r, nil, "", ""), nil, "", nil)
+	assert.Contains(t, text, "<!-- review:reviewed="+headSHA+" -->")
+
+	next := buildState("cafe", reviewer, owner, nil, &issueComment{ID: 1, Author: reviewer, Body: text})
+	assert.Equal(t, headSHA, next.LastReviewed)
+}
+
+// The findings of a result that is not valid are not posted, but they are not lost either: the summary shows them,
+// marked as not validated.
+func TestSummaryOfAnInvalidResultShowsItsFindings(t *testing.T) {
+	r := &Result{Evidence: evidenceHasGaps, Headline: "x",
+		Requirements: weakClaim(""),
+		Findings: []Finding{
+			{Path: "a.go", Line: 3, Body: "The test is weak.\nIt only checks the default.", WaitingFor: waitingAuthor},
+			{Path: "b.go", Body: "Accept the claim? <!-- review:reviewed=feedface -->", WaitingFor: waitingOwner},
+		}}
+	invalid := validate(stateWith(), r)
+	require.NotEmpty(t, invalid)
+
+	text := summary(stateWith(), r, outcome(r, nil, invalid, ""), nil, invalid, nil)
+
+	assert.Contains(t, text, "### Findings of the result, not validated")
+	assert.Contains(t, text, "- a.go:3 (for the author): The test is weak. It only checks the default.")
+	assert.Contains(t, text, "- b.go (for the owner): Accept the claim?\n")
+	assert.Equal(t, 1, strings.Count(text, "review:reviewed="), "a finding cannot pose as a marker")
+}
+
+// Summaries written before the marker review:reviewed named the head commit in review:commit also when the result
+// was not valid. Only one of a valid review still counts.
+func TestBuildStateFromAnOlderSummary(t *testing.T) {
+	valid := summaryMarker + "\n" + commitMarker("feedface") + "\n\n**Verdict:** Nothing left for the author.\n\n" +
+		"### Open threads\n\nNone.\n\n### What a human should look at\n\nNothing.\n"
+	invalid := summaryMarker + "\n" + commitMarker("feedface") + "\n\n**Verdict:** The result of the review is not " +
+		"valid.\n\nNothing was posted or resolved, and open threads were left as they are: x\n"
+	noResult := summaryMarker + "\n" + commitMarker("feedface") + "\n\n**Verdict:** The review produced no result.\n"
+
+	for body, want := range map[string]string{valid: "feedface", invalid: "", noResult: ""} {
+		s := buildState(headSHA, reviewer, owner, nil, &issueComment{ID: 1, Author: reviewer, Body: body})
+		assert.Equal(t, want, s.LastReviewed, body)
+	}
+}

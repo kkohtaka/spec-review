@@ -359,6 +359,47 @@ func TestApplyOfAnInvalidResult(t *testing.T) {
 	assert.Equal(t, "The result of the review is not valid", f.statuses[0]["description"])
 }
 
+// kubernetesimal#585: a run whose result is not valid, and its rerun, find the commit that the review judged
+// last with a valid result, not the head of the run that was not valid.
+func TestARerunAfterAnInvalidResultReviewsSinceTheLastValidReview(t *testing.T) {
+	f := newFakeGitHub(t)
+	f.comments = []map[string]any{
+		{"id": 6, "user": map[string]any{"login": "github-actions[bot]"}, "body": summaryMarker + "\n" +
+			"<!-- review:reviewed=feedface -->\n\n### What a human should look at\n\nNothing.\n"},
+	}
+	readState := func() State {
+		t.Helper()
+		statePath := filepath.Join(t.TempDir(), "state.json")
+		code, out := runTool(t, "state", "-repo", "o/r", "-pr", "7", "-head", headSHA, "-out", statePath)
+		require.Equal(t, 0, code, out)
+		var s State
+		data, err := os.ReadFile(filepath.Clean(statePath))
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(data, &s))
+		return s
+	}
+	s := readState()
+	require.Equal(t, "feedface", s.LastReviewed)
+
+	result := &Result{Evidence: evidenceHasGaps, Headline: "Five things.",
+		Requirements: []Requirement{{Requirement: "NP-134", Tests: "x_test.go", Verified: verifiedWeak}},
+		Findings:     []Finding{{Path: "a.go", Line: 3, Body: "The test is weak.", WaitingFor: waitingAuthor}}}
+	code, out := runTool(t, "apply", "-repo", "o/r", "-pr", "7", "-state", writeJSON(t, s),
+		"-result", writeJSON(t, result))
+	require.Equal(t, 0, code, out)
+	require.Len(t, f.statuses, 1)
+	assert.Equal(t, statusFailure, f.statuses[0]["state"])
+	assert.Equal(t, "The result of the review is not valid", f.statuses[0]["description"])
+	require.Equal(t, []string{"edit summary 6"}, f.writes[:1], "nothing was posted")
+	require.Len(t, f.writes, 2)
+	written := strings.TrimPrefix(f.writes[1], "summary:\n")
+	assert.Contains(t, written, "a.go:3 (for the author): The test is weak.")
+
+	// The rerun reads the summary that the invalid result wrote.
+	f.comments[0]["body"] = written
+	assert.Equal(t, "feedface", readState().LastReviewed, "the rerun reviews everything since the last valid review")
+}
+
 func TestPending(t *testing.T) {
 	f := newFakeGitHub(t)
 
