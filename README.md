@@ -102,6 +102,11 @@ needs nothing else to pin the tool, and a pull request of the caller cannot chan
   it in a ruleset. `write` succeeds whenever it has written the result, whatever the verdict, and fails only when it
   could not, such as when it could not read the pull request or GitHub refused a call; then "Review result" is an
   error.
+- **A result that is not valid.** When the agent returns no result, or one that `review` rejects (such as a
+  requirement that is not verified and names no finding), nothing is posted or resolved, "Review result" fails, and
+  the summary says why and lists the findings of the result as not validated. The summary keeps the last commit with
+  a valid review, so the next run, a rerun of the same commit included, reviews everything since that commit, or the
+  whole pull request when there is none.
 - **Not reviewed.** Without the token, "Review result" fails. A pull request that changes the calling workflow is
   marked as not reviewed (success) by the review it changes.
 - **Names.** "Review result" is a commit status, so its name does not depend on the job names. The jobs show as checks
