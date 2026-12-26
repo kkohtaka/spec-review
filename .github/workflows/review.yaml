@@ -13,6 +13,10 @@ name: Review
 # The agent only judges: it returns a structured result. It runs in a job that can only read. A second job, which
 # runs no agent and nothing from the pull request, writes the result: resolving a thread needs contents: write, which
 # the agent must not hold.
+#
+# A result that the review tool rejects gets one more try, never more: the job that runs the agent checks the result
+# with `review validate`, and asks the agent once to correct it, with the error and its first result. The job that
+# writes checks the corrected result again, and also that it keeps what the first result said (`review apply -first`).
 
 on:
   workflow_call:
@@ -81,8 +85,8 @@ jobs:
     name: Review
     needs: start
     runs-on: ubuntu-24.04
-    # Up to 25 minutes waiting for the other checks, then the review.
-    timeout-minutes: 60
+    # Up to 25 minutes waiting for the other checks, then the review, and up to 15 minutes for its one correction.
+    timeout-minutes: 75
 
     # The token that pays for the review is a secret of the environment claude-review of the calling repository. A
     # job of a reusable workflow gets an environment's secrets only when it names the environment and the caller
@@ -263,7 +267,7 @@ jobs:
           claude_args: |
             --max-turns 60
             --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr view:*),Bash(gh pr diff:*)"
-            --json-schema '{"type":"object","additionalProperties":false,"required":["evidence","headline","requirements","threads","findings","human"],"properties":{"evidence":{"type":"string","enum":["holds","has_gaps","does_not_hold"]},"headline":{"type":"string"},"requirements":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["requirement","tests","verified","note","finding"],"properties":{"requirement":{"type":"string"},"tests":{"type":"string"},"verified":{"type":"string","enum":["yes","weak","no"]},"note":{"type":"string"},"finding":{"type":"string"}}}},"threads":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","decision","reply"],"properties":{"id":{"type":"string"},"decision":{"type":"string","enum":["resolve","author","owner"]},"reply":{"type":"string"}}}},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["path","line","body","waitingFor"],"properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":0},"body":{"type":"string"},"waitingFor":{"type":"string","enum":["author","owner"]}}}},"human":{"type":"string"}}}'
+            --json-schema '{"type":"object","additionalProperties":false,"required":["evidence","headline","requirements","threads","findings","human"],"properties":{"evidence":{"type":"string","enum":["holds","has_gaps","does_not_hold"]},"headline":{"type":"string"},"requirements":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["requirement","tests","verified","note","finding"],"properties":{"requirement":{"type":"string"},"tests":{"type":"string"},"verified":{"type":"string","enum":["yes","weak","no"]},"note":{"type":"string"},"finding":{"type":"string","description":"Empty when verified is yes. Otherwise never empty: the id of a thread that stays open, the id of a settled thread, or new:N. A gap that the description discloses or defers still needs one, waiting for the owner."}}}},"threads":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","decision","reply"],"properties":{"id":{"type":"string"},"decision":{"type":"string","enum":["resolve","author","owner"]},"reply":{"type":"string"}}}},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["path","line","body","waitingFor"],"properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":0},"body":{"type":"string"},"waitingFor":{"type":"string","enum":["author","owner"]}}}},"human":{"type":"string"}}}'
           prompt: |
             You are reviewing pull request #${{ github.event.pull_request.number }} in ${{ github.repository }}.
             The base branch is origin/${{ github.event.pull_request.base.ref }}, and the head commit of the pull
@@ -334,10 +338,13 @@ jobs:
             - "headline": one sentence that says why.
             - "requirements": one entry per requirement that the change claims, as REVIEW.md describes, with the
               "tests" that claim it, "verified" as "yes", "weak", or "no", and a "note" that says why when it is
-              not "yes". When it is not "yes", "finding" names what holds the gap: the "id" of a thread that stays
-              open, the "id" of a thread in "settled" whose decision covers it, or "new:N" for the Nth of your new
-              findings. When it is "yes", "finding" is empty. Empty when the change claims no requirements, or when
-              REVIEW.md says that this repository has none.
+              not "yes". When it is not "yes", "finding" is never empty: it names what holds the gap, the "id" of
+              a thread that stays open, the "id" of a thread in "settled" whose decision covers it, or "new:N" for
+              the Nth of your new findings. A gap that the description discloses, that it defers to a later pull
+              request, or that you think acceptable is still a gap, and only the owner can accept it: keep its
+              thread open for the owner, or raise a finding that waits for the owner. Do not resolve a thread
+              while the gap that it holds stays. When it is "yes", "finding" is empty. Empty when the change claims
+              no requirements, or when REVIEW.md says that this repository has none.
             - "threads": your decision about every open thread, as described above.
             - "findings": every new, concrete finding, with the "path" and the "line" of the head commit that it
               concerns, or line 0 for a file as a whole, and a "body" that says what is wrong and what would make it
@@ -350,18 +357,105 @@ jobs:
 
             Write in English. Be specific and brief. If you are not sure about a finding, say so instead of leaving it
             out. Do not try to change files, push, comment, approve, or merge.
+      # A result that the job below would reject gets one more try. The check runs here, where the agent runs, with
+      # the same tool and the same state as the job below, which checks again. There is no retry when the agent
+      # failed, timed out, or returned nothing, or when the review did not run.
+      - name: Check the result
+        id: check
+        if: ${{ steps.review.outcome == 'success' && steps.review.outputs.structured_output != '' }}
+        env:
+          RESULT: ${{ steps.review.outputs.structured_output }}
+        run: |
+          set -uo pipefail
+          printf '%s' "${RESULT}" > .review/first-result.json
+          "${RUNNER_TEMP}/review" validate -state .review/state.json -result .review/first-result.json \
+            > .review/first-error.txt
+          rc=$?
+          if [ "${rc}" -eq 1 ]; then
+            echo "::warning::The result is not valid, and the reviewer is asked once to correct it: $(cat .review/first-error.txt)"
+            echo "retry=true" >> "${GITHUB_OUTPUT}"
+          else
+            # 0: valid. 2: the tool could not check it, such as a tool without validate; the job below decides.
+            rm -f .review/first-result.json .review/first-error.txt
+            echo "retry=false" >> "${GITHUB_OUTPUT}"
+          fi
+      - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        id: retry
+        if: ${{ steps.check.outputs.retry == 'true' }}
+        # When the correction fails or takes too long, the first result stands, as without a retry.
+        continue-on-error: true
+        timeout-minutes: 15
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          allowed_bots: ${{ inputs.allowed-bots }}
+          # The same tools and the same schema as the review.
+          claude_args: |
+            --max-turns 30
+            --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr view:*),Bash(gh pr diff:*)"
+            --json-schema '{"type":"object","additionalProperties":false,"required":["evidence","headline","requirements","threads","findings","human"],"properties":{"evidence":{"type":"string","enum":["holds","has_gaps","does_not_hold"]},"headline":{"type":"string"},"requirements":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["requirement","tests","verified","note","finding"],"properties":{"requirement":{"type":"string"},"tests":{"type":"string"},"verified":{"type":"string","enum":["yes","weak","no"]},"note":{"type":"string"},"finding":{"type":"string","description":"Empty when verified is yes. Otherwise never empty: the id of a thread that stays open, the id of a settled thread, or new:N. A gap that the description discloses or defers still needs one, waiting for the owner."}}}},"threads":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","decision","reply"],"properties":{"id":{"type":"string"},"decision":{"type":"string","enum":["resolve","author","owner"]},"reply":{"type":"string"}}}},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["path","line","body","waitingFor"],"properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":0},"body":{"type":"string"},"waitingFor":{"type":"string","enum":["author","owner"]}}}},"human":{"type":"string"}}}'
+          prompt: |
+            Your result of the review of pull request #${{ github.event.pull_request.number }} in
+            ${{ github.repository }} was not valid, so nothing was written to the pull request. You get one try to
+            correct it. Do not review the pull request again: correct the result.
+
+            - .review/first-error.txt says why the result was rejected.
+            - .review/first-result.json is your result.
+            - .review/state.json holds what the result is checked against: "threads", the open threads of the
+              review, each of which your result settles once, and "settled", the threads that the owner settled.
+
+            The rules for the result are those of the review:
+
+            - Every open thread is in "threads" once, with "resolve", "author", or "owner". A thread that changes
+              hands needs a "reply", and so does a thread that stays with the author after the author answered.
+            - A requirement that is not verified "yes" names in "finding" what holds its gap: the "id" of a thread
+              that stays open ("author" or "owner"), the "id" of a thread in "settled", or "new:N" for the Nth of
+              the "findings". "finding" is never empty then. A requirement that is "yes" names nothing, or a
+              thread in "settled" or a thread for the owner whose decision makes it verified.
+            - "evidence" is "holds" only when every requirement is "yes". When it is not "holds", a finding or a
+              thread stays open.
+            - Every finding has a "path", a "line" (0 for a file as a whole), a "body", and "waitingFor" "author"
+              or "owner".
+
+            Correct only what the error names, and keep everything else as it is. The corrected result is compared
+            with the first one, and rejected when it:
+
+            - leaves out a requirement, or verifies one better than before ("no" to "weak" or "yes", "weak" to
+              "yes");
+            - leaves out a finding, changes its "path", "line", or "body", or lets a finding that waited for the
+              author wait for the owner;
+            - leaves out an open thread, or settles it more leniently than before (a thread for the author now for
+              the owner or resolved, a thread for the owner now resolved);
+            - judges the evidence better than before.
+
+            Adding is allowed: a new finding at the end of "findings", so that "new:N" of the others stays right, a
+            reply, or a thread kept open that you had resolved. The usual correction of a requirement that is
+            "weak" or "no" and names nothing: the gap is still there, so name the open thread that holds it, or add
+            a finding that holds it and name it "new:N". When the description discloses the gap or defers it, or
+            you think it acceptable, only the owner can accept it: the finding, or the thread kept open, waits for
+            the owner. Read the code with the same tools as before when you need the line for a new finding.
+
+            Return the whole corrected result as the structured output, and post nothing yourself.
       # The job below writes the result. It takes the state that this job read and the agent's result from here, as
-      # data.
+      # data. After a retry, the first result goes as first-result.json, and the corrected one, or none, as
+      # result.json.
       - name: Keep the result for the job that writes it
         # Also when the agent or an earlier step failed, so that the status says so. Not when the run was cancelled
         # for a newer one.
         if: ${{ success() || failure() }}
         env:
           RESULT: ${{ steps.review.outputs.structured_output }}
+          RETRIED: ${{ steps.check.outputs.retry }}
+          CORRECTED: ${{ steps.retry.outputs.structured_output }}
         run: |
           set -euo pipefail
           mkdir -p .review
-          printf '%s' "${RESULT}" > .review/result.json
+          if [ "${RETRIED}" = "true" ]; then
+            printf '%s' "${CORRECTED}" > .review/result.json
+          else
+            rm -f .review/first-result.json .review/first-error.txt
+            printf '%s' "${RESULT}" > .review/result.json
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ success() || failure() }}
         with:
@@ -434,6 +528,9 @@ jobs:
             -result .review/result.json)
           if [ -n "${SKIP}" ]; then
             args+=(-skip "${SKIP}")
+          elif [ -f .review/first-result.json ]; then
+            # The reviewer was asked once to correct its first result: result.json is the correction, or empty.
+            args+=(-first .review/first-result.json)
           fi
           "${RUNNER_TEMP}/review" "${args[@]}"
 
