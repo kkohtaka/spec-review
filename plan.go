@@ -75,18 +75,31 @@ const (
 )
 
 var (
-	waitingPattern = regexp.MustCompile(`<!-- review:waiting=(author|owner) -->`)
-	commitPattern  = regexp.MustCompile(`<!-- review:commit=([0-9a-f]+) -->`)
-	markerPattern  = regexp.MustCompile(`\s*<!-- review:[^>]*-->`)
+	waitingPattern  = regexp.MustCompile(`<!-- review:waiting=(author|owner) -->`)
+	commitPattern   = regexp.MustCompile(`<!-- review:commit=([0-9a-f]+) -->`)
+	reviewedPattern = regexp.MustCompile(`<!-- review:reviewed=([0-9a-f]*) -->`)
+	markerPattern   = regexp.MustCompile(`\s*<!-- review:[^>]*-->`)
 )
 
 func waitingMarker(waitingFor string) string {
 	return "<!-- review:waiting=" + waitingFor + " -->"
 }
 
+// commitMarker is how summaries named the commit they were written for, before reviewedMarker. They wrote it also
+// when the result was not valid. buildState still reads it from the summary of a valid review.
 func commitMarker(sha string) string {
 	return "<!-- review:commit=" + sha + " -->"
 }
+
+// reviewedMarker names the last commit that has a valid review, or none. Every summary carries it: one of a valid
+// result names its head, and any other carries on the commit of the summary before it, so that the next run reviews
+// everything since the last valid review.
+func reviewedMarker(sha string) string {
+	return "<!-- review:reviewed=" + sha + " -->"
+}
+
+// humanHeading starts the last section of a summary, which only a valid result has.
+const humanHeading = "### What a human should look at"
 
 // Comment is one comment of a thread, as the reviewer is shown it.
 type Comment struct {
@@ -226,9 +239,7 @@ func buildState(head, reviewer, owner string, raw []rawThread, summary *issueCom
 	s := State{Head: head, Threads: []Thread{}, Settled: []Thread{}}
 	if summary != nil {
 		s.SummaryCommentID = summary.ID
-		if m := commitPattern.FindStringSubmatch(summary.Body); m != nil {
-			s.LastReviewed = m[1]
-		}
+		s.LastReviewed = lastReviewed(summary.Body)
 	}
 	for _, r := range raw {
 		if len(r.Comments) == 0 {
@@ -266,6 +277,19 @@ func buildState(head, reviewer, owner string, raw []rawThread, summary *issueCom
 		s.Threads = append(s.Threads, t)
 	}
 	return s
+}
+
+// lastReviewed reads the last commit with a valid review from the summary. A summary without reviewedMarker was
+// written before it, and named its head in commitMarker whatever the result: it counts only when it shows a valid
+// result.
+func lastReviewed(body string) string {
+	if m := reviewedPattern.FindStringSubmatch(body); m != nil {
+		return m[1]
+	}
+	if m := commitPattern.FindStringSubmatch(body); m != nil && strings.Contains(body, "\n"+humanHeading+"\n") {
+		return m[1]
+	}
+	return ""
 }
 
 func openItem(t Thread, waitingFor string) OpenItem {
@@ -500,15 +524,30 @@ func location(path string, line int) string {
 	return path
 }
 
-// summary is the one comment of the review on the pull request. It names the commit that it judged.
+func shortSHA(sha string) string {
+	if len(sha) > 7 {
+		return sha[:7]
+	}
+	return sha
+}
+
+// summary is the one comment of the review on the pull request. It names the commit that it judged, when the result
+// is valid, and otherwise the last commit with a valid review, which the next run reviews from.
 func summary(s State, r *Result, o Outcome, open []OpenItem, invalid string, unplaced []Finding) string {
 	var b strings.Builder
-	short := s.Head
-	if len(short) > 7 {
-		short = short[:7]
+	if r != nil && invalid == "" {
+		fmt.Fprintf(&b, "%s\n%s\n\n## Review against the specification\n\nReviewed commit: `%s`.\n\n",
+			summaryMarker, reviewedMarker(s.Head), shortSHA(s.Head))
+	} else {
+		last := "none"
+		if s.LastReviewed != "" {
+			last = "`" + shortSHA(s.LastReviewed) + "`"
+		}
+		fmt.Fprintf(&b, "%s\n%s\n\n## Review against the specification\n\n"+
+			"Commit `%s` has no valid review. Last commit with a valid review: %s. The next run reviews everything "+
+			"since then.\n\n",
+			summaryMarker, reviewedMarker(s.LastReviewed), shortSHA(s.Head), last)
 	}
-	fmt.Fprintf(&b, "%s\n%s\n\n## Review against the specification\n\nReviewed commit: `%s`.\n\n",
-		summaryMarker, commitMarker(s.Head), short)
 
 	verdict := "**Verdict:** " + o.Description + "."
 	if r != nil && invalid == "" && strings.TrimSpace(r.Headline) != "" {
@@ -524,6 +563,14 @@ func summary(s State, r *Result, o Outcome, open []OpenItem, invalid string, unp
 		return b.String()
 	case invalid != "":
 		fmt.Fprintf(&b, "\nNothing was posted or resolved, and open threads were left as they are: %s\n", invalid)
+		if len(r.Findings) > 0 {
+			b.WriteString("\n### Findings of the result, not validated\n\n" +
+				"They were not posted, and the next run judges them again.\n\n")
+			for _, f := range r.Findings {
+				fmt.Fprintf(&b, "- %s (for the %s): %s\n", location(cell(f.Path), f.Line), cell(f.WaitingFor),
+					cell(stripMarkers(f.Body)))
+			}
+		}
 		return b.String()
 	}
 
@@ -569,6 +616,6 @@ func summary(s State, r *Result, o Outcome, open []OpenItem, invalid string, unp
 	if human == "" {
 		human = "Nothing."
 	}
-	fmt.Fprintf(&b, "\n### What a human should look at\n\n%s\n", human)
+	fmt.Fprintf(&b, "\n%s\n\n%s\n", humanHeading, human)
 	return b.String()
 }

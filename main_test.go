@@ -244,7 +244,7 @@ func TestStateAndApply(t *testing.T) {
 	}
 	f.comments = []map[string]any{
 		{"id": 5, "user": map[string]any{"login": owner}, "body": summaryMarker + " written by someone else"},
-		{"id": 6, "user": map[string]any{"login": "github-actions[bot]"}, "body": summaryMarker + "\n" + commitMarker("feedface")},
+		{"id": 6, "user": map[string]any{"login": "github-actions[bot]"}, "body": summaryMarker + "\n" + reviewedMarker("feedface")},
 	}
 
 	statePath := filepath.Join(t.TempDir(), "state.json")
@@ -286,7 +286,7 @@ func TestStateAndApply(t *testing.T) {
 		"edit summary 6",
 	}, f.writes[:6])
 	require.Len(t, f.writes, 7)
-	assert.Contains(t, f.writes[6], commitMarker(headSHA))
+	assert.Contains(t, f.writes[6], reviewedMarker(headSHA))
 	assert.Contains(t, f.writes[6], "Nothing left for the author; 3 for the owner")
 
 	require.Len(t, f.statuses, 1)

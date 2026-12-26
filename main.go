@@ -30,8 +30,11 @@ SOFTWARE.
 //	review apply   -repo OWNER/NAME -pr N -state FILE [-head SHA] [-result FILE] [-skip REASON]
 //
 // "pending" marks the commit status "Review result" as pending. "state" writes the open threads that the review
-// started, and the commit it reviewed last, for the agent to read. "apply" takes the agent's structured result,
-// replies to and resolves threads, posts new findings, rewrites the summary, and sets the commit status. It exits
+// started, and the last commit that has a valid review, for the agent to read. "apply" takes the agent's structured
+// result, replies to and resolves threads, posts new findings, rewrites the summary, and sets the commit status. A
+// result that is not valid, or none, writes nothing to the threads, fails the status, shows the findings of the result
+// in the summary as not validated, and leaves the last commit with a valid review as it was, so that the next run,
+// a rerun included, reviews everything since that commit. It exits
 // with 0 once it has written the result, whatever the status says: the status is the one place that says whether
 // something waits for the author, and a failed job would say it again and outlive it. It exits with 2 when it could
 // not do its work, after setting the status to an error when it can. Only the owner of the repository settles a thread: a thread that someone else resolved is reopened.

@@ -104,7 +104,7 @@ func TestBuildState(t *testing.T) {
 			},
 		},
 	}
-	summary := &issueComment{ID: 99, Author: reviewer + "[bot]", Body: summaryMarker + "\n" + commitMarker("feedface")}
+	summary := &issueComment{ID: 99, Author: reviewer + "[bot]", Body: summaryMarker + "\n" + reviewedMarker("feedface")}
 
 	s := buildState(headSHA, reviewer, owner, raw, summary)
 
@@ -444,7 +444,7 @@ func TestSummary(t *testing.T) {
 
 	s := summary(stateWith(), r, o, open, "", nil)
 
-	assert.True(t, strings.HasPrefix(s, summaryMarker+"\n"+commitMarker(headSHA)+"\n"))
+	assert.True(t, strings.HasPrefix(s, summaryMarker+"\n"+reviewedMarker(headSHA)+"\n"))
 	assert.Contains(t, s, "## Review against the specification")
 	assert.Contains(t, s, "`0123456`")
 	assert.Contains(t, s, "**Verdict:** Waiting for the author: 1. Two claims are weak.")
