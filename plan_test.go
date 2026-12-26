@@ -442,7 +442,7 @@ func TestSummary(t *testing.T) {
 	}
 	o := outcome(r, open, "", "")
 
-	s := summary(stateWith(), r, o, open, "", nil)
+	s := summary(stateWith(), r, o, open, "", nil, nil)
 
 	assert.True(t, strings.HasPrefix(s, summaryMarker+"\n"+reviewedMarker(headSHA)+"\n"))
 	assert.Contains(t, s, "## Review against the specification")
@@ -458,7 +458,7 @@ func TestSummary(t *testing.T) {
 
 func TestSummaryWhenNothingIsOpen(t *testing.T) {
 	r := validResult()
-	s := summary(stateWith(), r, outcome(r, nil, "", ""), nil, "", nil)
+	s := summary(stateWith(), r, outcome(r, nil, "", ""), nil, "", nil, nil)
 	assert.Contains(t, s, "**Verdict:** Nothing left for the author. All good.")
 	assert.Contains(t, s, "### Open threads\n\nNone.")
 	assert.NotContains(t, s, "| Requirement |")
@@ -467,13 +467,13 @@ func TestSummaryWhenNothingIsOpen(t *testing.T) {
 func TestSummaryOfAnInvalidResult(t *testing.T) {
 	r := validResult()
 	r.Evidence = "fine"
-	s := summary(stateWith(), r, outcome(r, nil, "evidence is fine", ""), nil, "evidence is fine", nil)
+	s := summary(stateWith(), r, outcome(r, nil, "evidence is fine", ""), nil, "evidence is fine", nil, nil)
 	assert.Contains(t, s, "**Verdict:** The result of the review is not valid.")
 	assert.Contains(t, s, "evidence is fine")
 }
 
 func TestSummaryOfASkippedReview(t *testing.T) {
-	s := summary(stateWith(thread("a", waitingAuthor, false)), nil, outcome(nil, nil, "", skipNoResult), nil, "", nil)
+	s := summary(stateWith(thread("a", waitingAuthor, false)), nil, outcome(nil, nil, "", skipNoResult), nil, "", nil, nil)
 	assert.Contains(t, s, "**Verdict:** The review produced no result.")
 	assert.Contains(t, s, "Open threads were left as they are.")
 }
@@ -482,7 +482,7 @@ func TestSummaryListsFindingsThatCouldNotBePosted(t *testing.T) {
 	r := validResult()
 	unplaced := []Finding{{Path: "gone.go", Line: 4, Body: "Lost finding.", WaitingFor: waitingAuthor}}
 	o := outcome(r, []OpenItem{{WaitingFor: waitingAuthor}}, "", "")
-	s := summary(stateWith(), r, o, nil, "", unplaced)
+	s := summary(stateWith(), r, o, nil, "", unplaced, nil)
 	assert.Contains(t, s, "### Findings that could not be posted on a line\n\n- gone.go:4 (for the author): Lost finding.")
 }
 
@@ -506,12 +506,12 @@ func TestSummaryWithoutAValidReviewKeepsTheLastReviewedCommit(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := stateWith()
 			s.LastReviewed = "feedface"
-			text := summary(s, c.r, outcome(c.r, nil, c.invalid, c.skip), nil, c.invalid, nil)
+			text := summary(s, c.r, outcome(c.r, nil, c.invalid, c.skip), nil, c.invalid, nil, nil)
 			assert.Contains(t, text, "<!-- review:reviewed=feedface -->")
 			assert.NotContains(t, text, headSHA)
 
 			s.LastReviewed = ""
-			text = summary(s, c.r, outcome(c.r, nil, c.invalid, c.skip), nil, c.invalid, nil)
+			text = summary(s, c.r, outcome(c.r, nil, c.invalid, c.skip), nil, c.invalid, nil, nil)
 			assert.Contains(t, text, "<!-- review:reviewed= -->")
 			assert.NotContains(t, text, headSHA)
 
@@ -525,7 +525,7 @@ func TestSummaryOfAValidReviewNamesTheHeadAsReviewed(t *testing.T) {
 	r := validResult()
 	s := stateWith()
 	s.LastReviewed = "feedface"
-	text := summary(s, r, outcome(r, nil, "", ""), nil, "", nil)
+	text := summary(s, r, outcome(r, nil, "", ""), nil, "", nil, nil)
 	assert.Contains(t, text, "<!-- review:reviewed="+headSHA+" -->")
 
 	next := buildState("cafe", reviewer, owner, nil, &issueComment{ID: 1, Author: reviewer, Body: text})
@@ -544,7 +544,7 @@ func TestSummaryOfAnInvalidResultShowsItsFindings(t *testing.T) {
 	invalid := validate(stateWith(), r)
 	require.NotEmpty(t, invalid)
 
-	text := summary(stateWith(), r, outcome(r, nil, invalid, ""), nil, invalid, nil)
+	text := summary(stateWith(), r, outcome(r, nil, invalid, ""), nil, invalid, nil, nil)
 
 	assert.Contains(t, text, "### Findings of the result, not validated")
 	assert.Contains(t, text, "- a.go:3 (for the author): The test is weak. It only checks the default.")
