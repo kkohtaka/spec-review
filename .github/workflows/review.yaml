@@ -189,8 +189,9 @@ jobs:
             \( -name .claude -o -name CLAUDE.md -o -name CLAUDE.local.md -o -name .mcp.json \) -print0 \
             | xargs -0 -r rm -rf --
           # Put back what the base branch has.
+          # grep exits with 1 when the base branch has none of them, which would end the step under pipefail.
           git ls-tree -r -z --name-only "${BASE}" \
-            | grep -z -E "${pattern}" \
+            | { grep -z -E "${pattern}" || [ "$?" -eq 1 ]; } \
             | xargs -0 -r git checkout "${BASE}" --
           echo "The reviewer runs with these files of ${BASE}:"
           git ls-tree -r --name-only "${BASE}" | grep -E "${pattern}" || echo "(none)"
@@ -232,10 +233,12 @@ jobs:
             exit 0
           fi
           for _ in $(seq 50); do
-            gh pr checks "${PR}" -R "${REPO}" --json name,workflow,bucket,link > .review/all-checks.json
-            rc=$?
-            # 0: all passed, 1: one failed, 8: one is pending.
-            if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 1 ] && [ "${rc}" -ne 8 ]; then
+            # GitHub runs this script with bash -e, so a command whose exit status is read must not end the step.
+            # With --json, gh exits with 0 whether the checks passed, failed or are pending, and with another code
+            # only when it could not read them: then try again until the time is up.
+            rc=0
+            gh pr checks "${PR}" -R "${REPO}" --json name,workflow,bucket,link > .review/all-checks.json || rc=$?
+            if [ "${rc}" -ne 0 ]; then
               echo "::warning::gh pr checks failed with ${rc}."
               echo '[]' > .review/all-checks.json
             fi
@@ -368,9 +371,11 @@ jobs:
         run: |
           set -uo pipefail
           printf '%s' "${RESULT}" > .review/first-result.json
+          # GitHub runs this script with bash -e: without "|| rc=$?", the exit with 1 for a result that is not valid
+          # would end the step here, and the reviewer would never be asked to correct it.
+          rc=0
           "${RUNNER_TEMP}/review" validate -state .review/state.json -result .review/first-result.json \
-            > .review/first-error.txt
-          rc=$?
+            > .review/first-error.txt || rc=$?
           if [ "${rc}" -eq 1 ]; then
             echo "::warning::The result is not valid, and the reviewer is asked once to correct it: $(cat .review/first-error.txt)"
             echo "retry=true" >> "${GITHUB_OUTPUT}"
